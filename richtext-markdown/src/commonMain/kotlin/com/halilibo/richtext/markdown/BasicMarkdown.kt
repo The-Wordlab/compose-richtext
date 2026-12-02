@@ -22,6 +22,8 @@ import com.halilibo.richtext.markdown.node.AstInlineNodeType
 import com.halilibo.richtext.markdown.node.AstLinkReferenceDefinition
 import com.halilibo.richtext.markdown.node.AstListItem
 import com.halilibo.richtext.markdown.node.AstNode
+import com.halilibo.richtext.markdown.node.AstNodeLinks
+import com.halilibo.richtext.markdown.node.AstNodeType
 import com.halilibo.richtext.markdown.node.AstOrderedList
 import com.halilibo.richtext.markdown.node.AstParagraph
 import com.halilibo.richtext.markdown.node.AstSoftLineBreak
@@ -268,39 +270,81 @@ private fun RichTextScope.MarkdownParagraph(paragraph: AstNode) {
     MarkdownRichText(paragraph)
     return
   }
-  val offsets = tailOffsetsOfParts(parts)
+  val offsets = tailOffsetsOfParts(parts.map { it.nodes })
   parts.forEachIndexed { index, part ->
     ProvideTailOffset(offsets?.get(index)) {
-      val math = part.singleOrNull()?.type
-      if (math is AstInlineMath && math.displayMode) {
-        DisplayMathContent(latex = math.literal)
-      } else {
-        MarkdownRichText(part)
+      when (part) {
+        is ParagraphPart.Math -> DisplayMathContent(latex = part.math.literal)
+        is ParagraphPart.Inline -> MarkdownRichText(part.nodes)
       }
     }
   }
 }
 
-private fun AstNode.splitAtDisplayMath(): List<List<AstNode>>? {
-  val children = childrenSequence().toList()
-  if (children.none { it.isDisplayMath() }) return null
-  val parts = mutableListOf<List<AstNode>>()
-  var run = mutableListOf<AstNode>()
+private sealed interface ParagraphPart {
+  val nodes: List<AstNode>
+
+  class Inline(override val nodes: List<AstNode>) : ParagraphPart
+
+  class Math(val node: AstNode) : ParagraphPart {
+    val math: AstInlineMath get() = node.type as AstInlineMath
+    override val nodes: List<AstNode> get() = listOf(node)
+  }
+}
+
+private fun AstNode.splitAtDisplayMath(): List<ParagraphPart>? =
+  if (containsDisplayMath()) childrenSequence().toList().splitAtDisplayMath() else null
+
+private fun List<AstNode>.splitAtDisplayMath(): List<ParagraphPart> {
+  val parts = mutableListOf<ParagraphPart>()
+  val run = mutableListOf<AstNode>()
   fun flushRun() {
     val trimmed = run.dropWhile { it.isBlankInline() }.dropLastWhile { it.isBlankInline() }
-    if (trimmed.isNotEmpty()) parts += trimmed
-    run = mutableListOf()
+    if (trimmed.isNotEmpty()) parts += ParagraphPart.Inline(trimmed)
+    run.clear()
   }
-  for (child in children) {
-    if (child.isDisplayMath()) {
-      flushRun()
-      parts += listOf(child)
-    } else {
-      run += child
+  for (node in this) {
+    for (part in node.split()) {
+      when (part) {
+        is ParagraphPart.Inline -> run += part.nodes
+        is ParagraphPart.Math -> {
+          flushRun()
+          parts += part
+        }
+      }
     }
   }
   flushRun()
   return parts
+}
+
+// A formula nested in formatting (`**…$$x$$…**`) splits the formatting too: the text on each side keeps
+// it through a detached copy, so the parsed tree itself is never relinked.
+private fun AstNode.split(): List<ParagraphPart> = when {
+  isDisplayMath() -> listOf(ParagraphPart.Math(this))
+  !containsDisplayMath() -> listOf(ParagraphPart.Inline(listOf(this)))
+  else -> childrenSequence().toList().splitAtDisplayMath().map { part ->
+    when (part) {
+      is ParagraphPart.Math -> part
+      is ParagraphPart.Inline -> ParagraphPart.Inline(listOf(detachedCopy(type, part.nodes)))
+    }
+  }
+}
+
+private fun AstNode.containsDisplayMath(): Boolean =
+  isDisplayMath() || childrenSequence().any { it.containsDisplayMath() }
+
+private fun detachedCopy(type: AstNodeType, children: List<AstNode>): AstNode {
+  val copy = AstNode(type, AstNodeLinks())
+  val copiedChildren = children.map { detachedCopy(it.type, it.childrenSequence().toList()) }
+  copiedChildren.forEachIndexed { index, child ->
+    child.links.parent = copy
+    child.links.previous = copiedChildren.getOrNull(index - 1)
+    child.links.next = copiedChildren.getOrNull(index + 1)
+  }
+  copy.links.firstChild = copiedChildren.firstOrNull()
+  copy.links.lastChild = copiedChildren.lastOrNull()
+  return copy
 }
 
 private fun AstNode.isDisplayMath(): Boolean = (type as? AstInlineMath)?.displayMode == true
@@ -396,7 +440,7 @@ private class ListEntry(val node: AstNode, val tailOffset: Int?)
  * How many characters this subtree contributes to the rendered output. Decorations a renderer adds
  * on its own — list bullets, block quote bars — are not counted, so this is close rather than exact.
  */
-private fun AstNode.renderedTextLength(): Int {
+internal fun AstNode.renderedTextLength(): Int {
   var length = when (val nodeType = type) {
     is AstText -> nodeType.literal.length
     is AstCode -> nodeType.literal.length
@@ -404,6 +448,9 @@ private fun AstNode.renderedTextLength(): Int {
     is AstIndentedCodeBlock -> nodeType.literal.trim().length
     is AstHtmlBlock -> nodeType.literal.length
     is AstDisplayMath -> nodeType.literal.length
+    // Whichever parser produced it, an inline formula is one placeholder character in the paragraph's text,
+    // and one split out as a block counts like a standalone display formula.
+    is AstInlineMath -> return if (nodeType.displayMode) nodeType.literal.length else 1
     is AstSoftLineBreak, is AstHardLineBreak -> 1
     else -> 0
   }
