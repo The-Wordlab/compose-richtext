@@ -87,6 +87,20 @@ class MathExtensionTest {
     }
 
     @Test
+    fun `display math on a list item's own line stays inside the item's paragraph`() {
+        val markdown = normalizeLatexDelimiters(
+            "1. Write the quadratic formula\n   \\[x = \\frac{-b}{2a}\\]\n   then substitute the values."
+        )
+        val listItem = parser.parse(markdown).links.firstChild?.links?.firstChild
+        val paragraph = listItem?.links?.firstChild
+        assertEquals(AstParagraph, paragraph?.type)
+        val math = generateSequence(paragraph?.links?.firstChild) { it.links.next }
+            .map { it.type }.filterIsInstance<AstInlineMath>().single()
+        assertTrue(math.displayMode)
+        assertEquals("x = \\frac{-b}{2a}", math.literal)
+    }
+
+    @Test
     fun `backslash-paren notation converted to inline math`() {
         val content = normalizeLatexDelimiters("Here \\(a + b\\) works")
         val ast = parser.parse(content)
