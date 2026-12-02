@@ -3,6 +3,7 @@ package com.halilibo.richtext.markdown
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -16,6 +17,7 @@ import com.halilibo.richtext.markdown.node.AstHardLineBreak
 import com.halilibo.richtext.markdown.node.AstHeading
 import com.halilibo.richtext.markdown.node.AstHtmlBlock
 import com.halilibo.richtext.markdown.node.AstIndentedCodeBlock
+import com.halilibo.richtext.markdown.node.AstInlineMath
 import com.halilibo.richtext.markdown.node.AstInlineNodeType
 import com.halilibo.richtext.markdown.node.AstLinkReferenceDefinition
 import com.halilibo.richtext.markdown.node.AstListItem
@@ -220,7 +222,7 @@ private val DefaultAstNodeComposer = object : AstBlockNodeComposer {
       }
 
       is AstParagraph -> {
-        MarkdownRichText(astNode)
+        MarkdownParagraph(astNode)
       }
 
       is AstTableRoot -> {
@@ -253,6 +255,72 @@ private val DefaultAstNodeComposer = object : AstBlockNodeComposer {
       }
     }.let {}
   }
+}
+
+/**
+ * Renders `$$…$$` written inside a paragraph as its own block. As an inline placeholder it could not
+ * grow its line past a fixed `lineHeight`, so it was drawn over the neighbouring lines.
+ */
+@Composable
+private fun RichTextScope.MarkdownParagraph(paragraph: AstNode) {
+  val parts = remember(paragraph) { paragraph.splitAtDisplayMath() }
+  if (parts == null) {
+    MarkdownRichText(paragraph)
+    return
+  }
+  val offsets = tailOffsetsOfParts(parts)
+  parts.forEachIndexed { index, part ->
+    ProvideTailOffset(offsets?.get(index)) {
+      val math = part.singleOrNull()?.type
+      if (math is AstInlineMath && math.displayMode) {
+        DisplayMathContent(latex = math.literal)
+      } else {
+        MarkdownRichText(part)
+      }
+    }
+  }
+}
+
+private fun AstNode.splitAtDisplayMath(): List<List<AstNode>>? {
+  val children = childrenSequence().toList()
+  if (children.none { it.isDisplayMath() }) return null
+  val parts = mutableListOf<List<AstNode>>()
+  var run = mutableListOf<AstNode>()
+  fun flushRun() {
+    val trimmed = run.dropWhile { it.isBlankInline() }.dropLastWhile { it.isBlankInline() }
+    if (trimmed.isNotEmpty()) parts += trimmed
+    run = mutableListOf()
+  }
+  for (child in children) {
+    if (child.isDisplayMath()) {
+      flushRun()
+      parts += listOf(child)
+    } else {
+      run += child
+    }
+  }
+  flushRun()
+  return parts
+}
+
+private fun AstNode.isDisplayMath(): Boolean = (type as? AstInlineMath)?.displayMode == true
+
+private fun AstNode.isBlankInline(): Boolean = when (val nodeType = type) {
+  is AstSoftLineBreak, is AstHardLineBreak -> true
+  is AstText -> nodeType.literal.isBlank()
+  else -> false
+}
+
+@Composable
+private fun tailOffsetsOfParts(parts: List<List<AstNode>>): IntArray? {
+  if (LocalRichTextFadeIn.current == null) return null
+  var following = LocalRichTextTailOffset.current
+  val offsets = IntArray(parts.size)
+  for (index in parts.indices.reversed()) {
+    offsets[index] = following
+    following += parts[index].sumOf { it.renderedTextLength() }
+  }
+  return offsets
 }
 
 /**

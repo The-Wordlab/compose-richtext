@@ -63,24 +63,33 @@ import com.halilibo.richtext.ui.string.withFormat
 internal fun RichTextScope.MarkdownRichText(astNode: AstNode, modifier: Modifier = Modifier) {
   // Assume that only RichText nodes reside below this level.
   val richText = remember(astNode) {
-    computeRichTextString(astNode)
+    computeRichTextString(listOf(astNode))
   }
 
   Text(text = richText, modifier = modifier)
 }
 
+@Composable
+internal fun RichTextScope.MarkdownRichText(inlineNodes: List<AstNode>) {
+  val richText = remember(inlineNodes) {
+    computeRichTextString(inlineNodes)
+  }
+
+  Text(text = richText)
+}
+
 @OptIn(ExperimentalFoundationApi::class)
-private fun computeRichTextString(astNode: AstNode): RichTextString {
+private fun computeRichTextString(astNodes: List<AstNode>): RichTextString {
   val richTextStringBuilder = RichTextString.Builder()
 
   // Modified pre-order traversal with pushFormat, popFormat support.
-  var iteratorStack = listOf(
+  var iteratorStack = astNodes.map {
     AstNodeTraversalEntry(
-      astNode = astNode,
+      astNode = it,
       isVisited = false,
       formatIndex = null
     )
-  )
+  }
 
   while (iteratorStack.isNotEmpty()) {
     val (currentNode, isVisited, formatIndex) = iteratorStack.first().copy()
